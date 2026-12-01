@@ -63,11 +63,15 @@ WG_FN v8f wgk8_ldf(const float* p) { return *(const v8f*)p; }  // 32-byte aligne
 
 // 8 FP32 values -> 8 OCP E4M3 bytes (element j in byte j), round to nearest even; |d| < 464 required.
 WG_FN v2i wgk8_cvt(v8f d) {
+#if defined(WG_SOFT_FP8)
+  return wg_pack_q8_nc(d);
+#else
   int lo = __builtin_amdgcn_cvt_pk_fp8_f32(d[0], d[1], 0, false);
   lo = __builtin_amdgcn_cvt_pk_fp8_f32(d[2], d[3], lo, true);
   int hi = __builtin_amdgcn_cvt_pk_fp8_f32(d[4], d[5], 0, false);
   hi = __builtin_amdgcn_cvt_pk_fp8_f32(d[6], d[7], hi, true);
   return (v2i){lo, hi};
+#endif
 }
 WG_FN v8f wgk8_scale(v8f d, float s) { return d * s; }
 WG_FN v8f wgk8_clamp(v8f d, float lim) {

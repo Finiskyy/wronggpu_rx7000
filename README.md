@@ -18,7 +18,7 @@ WrongGPU edition of OptiScaler for them.
 
 - Windows 10 or 11 and a recent AMD Adrenalin driver.
 - A Radeon RX 9070 or RX 9070 XT. The RX 9060 / RX 9060 XT is supported but not yet tested; older Radeon cards are not
-  supported. No AMD HIP runtime is needed for upscaling or Ray Reconstruction; the optional sparkle guard and frame
+  supported. RX 7000-series support is in progress and not usable yet ([docs/RDNA3.md](docs/RDNA3.md)). No AMD HIP runtime is needed for upscaling or Ray Reconstruction; the optional sparkle guard and frame
   capture use it.
 - A DirectX 12 game; games with anti-cheat are never supported.
 - An internet connection the first time, so the launcher can download the WrongGPU edition of OptiScaler.

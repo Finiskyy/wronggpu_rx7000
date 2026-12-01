@@ -667,13 +667,13 @@ WG_FN void ko_cbar_math(const KoCbar& c, h16 out[4]) {
 // split workgroup barrier for the F2 exchange: signal after the LDS store, wait before the LDS reads (the work in
 // between overlaps the other wave's arrival)
 WG_FN void ko_barrier_signal() {
-#if defined(__AMDGCN__) && WG_LDS_BARRIER
+#if defined(__AMDGCN__) && WG_LDS_BARRIER && !WG_GFX11  // split barriers are gfx12 only
   __builtin_amdgcn_fence(__ATOMIC_RELEASE, "workgroup", "local");
   __builtin_amdgcn_s_barrier_signal(-1);
 #endif
 }
 WG_FN void ko_barrier_wait() {
-#if defined(__AMDGCN__) && WG_LDS_BARRIER
+#if defined(__AMDGCN__) && WG_LDS_BARRIER && !WG_GFX11
   __builtin_amdgcn_s_barrier_wait(-1);
   __builtin_amdgcn_fence(__ATOMIC_ACQUIRE, "workgroup", "local");
 #else

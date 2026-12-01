@@ -200,6 +200,9 @@ ARCH = os.environ.get("WG_GPU_ARCH", "gfx1201")  # primary target: gfx1201 (RX 9
 # Further RDNA 4 targets built into the runtime library (option --extra-archs): their code objects are embedded as
 # "<arch>.<name>"; the runtime loads them when the GPU refuses the primary ones (clean/runtime/device.cpp).
 EXTRA_ARCHS = []
+# RDNA 3 (RX 7000 series) targets: experimental, for testing the RDNA 3 bridge on a card (docs/RDNA3.md). Not release
+# targets: the runtime still refuses RDNA 3 boards (clean/runtime/rdna4.h).
+RDNA3_ARCHS = ("gfx1100", "gfx1101", "gfx1102")
 
 
 def find_clang(rocm):
@@ -654,8 +657,11 @@ def main(argv=None):
 
     os.makedirs(args.out, exist_ok=True)
     EXTRA_ARCHS[:] = [a for a in args.extra_archs.split(",") if a and a != ARCH]
-    if any(a not in ("gfx1200", "gfx1201") for a in [ARCH] + EXTRA_ARCHS):
-        raise SystemExit("supported release targets are gfx1200 and gfx1201 only")
+    if any(a not in ("gfx1200", "gfx1201") + RDNA3_ARCHS for a in [ARCH] + EXTRA_ARCHS):
+        raise SystemExit("supported release targets are gfx1200 and gfx1201 only (experimental: %s)" % ", ".join(RDNA3_ARCHS))
+    if any(a in RDNA3_ARCHS for a in [ARCH] + EXTRA_ARCHS):
+        print("note: RDNA 3 targets build the kernels through the RDNA 3 bridge (clean/kernels/wg_platform.h); they are "
+              "not GPU-tested and the runtime does not accept RDNA 3 boards yet (docs/RDNA3.md)")
     if args.runtime_only:
         if MODEL_L and args.rocm:  # Model L's code objects next to the given ones (release builds reuse pinned ones)
             clang = args.clang or find_clang(args.rocm)

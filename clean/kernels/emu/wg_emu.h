@@ -39,6 +39,10 @@ u32 lane_id();
 u32 block_id();
 v8f wmma_fp8(v2i a, v2i b, v8f c);
 v8f wmma_f16(v8h a, v8h b, v8f c);
+// gfx11's FP16 WMMA in its own layouts (WG_GFX11 builds; checks that both wave halves hold the same operands)
+v8f wmma11_f16(v16h a, v16h b, v8f c);
+v16h wmma11_f16acc(v16h a, v16h b, v16h c);
+u32 xor16_u32(u32 v);
 float xor16(float v);
 float xor_lanes(float v, u32 mask);  // value of lane (lane ^ mask)
 void barrier();
@@ -50,8 +54,14 @@ void barrier();
 
 WG_FN u32 wg_lane_id() { return wg_emu::lane_id(); }
 WG_FN u32 wg_block_id() { return wg_emu::block_id(); }
+#if WG_GFX11
+WG_FN v8f wg_wmma11_f16(v16h a, v16h b, v8f c) { return wg_emu::wmma11_f16(a, b, c); }
+WG_FN v16h wg_wmma11_f16acc(v16h a, v16h b, v16h c) { return wg_emu::wmma11_f16acc(a, b, c); }
+WG_FN u32 wg_xhalf(u32 v) { return wg_emu::xor16_u32(v); }
+#else
 WG_FN v8f wg_wmma_fp8(v2i a, v2i b, v8f c) { return wg_emu::wmma_fp8(a, b, c); }
 WG_FN v8f wg_wmma_f16(v8h a, v8h b, v8f c) { return wg_emu::wmma_f16(a, b, c); }
+#endif
 WG_FN float wg_xor16(float v) { return wg_emu::xor16(v); }
 WG_FN float wg_emu_xor(float v, u32 mask) { return wg_emu::xor_lanes(v, mask); }
 WG_FN void wg_barrier() { wg_emu::barrier(); }

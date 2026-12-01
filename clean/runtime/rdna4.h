@@ -38,6 +38,12 @@ inline bool rdna4_device_id(uint32_t device) {
   return device == 0x7550 || device == 0x7551 || device == 0x7590 || device == 0x7591;
 }
 
+// RDNA 3 PCI device ids (Navi 31: RX 7900 XTX / 7900 XT / 7900 GRE; Navi 32: RX 7800 XT / 7700 XT; Navi 33: RX 7600 XT /
+// 7600). Not accepted by rdna4_identity: the kernels have an RDNA 3 path (clean/kernels/wg_platform.h, "RDNA 3 bridge")
+// that is checked only in the host emulator so far, and the D3D12 kernels the game route runs have none yet
+// (docs/RDNA3.md). The id is recognized so that the log line says why such a board is handed to AMD FSR.
+inline bool rdna3_device_id(uint32_t device) { return device == 0x744C || device == 0x747E || device == 0x7480; }
+
 struct AdapterLuid {
   uint32_t low = 0;
   int32_t high = 0;
@@ -138,7 +144,10 @@ inline std::string describe_identity(const AdapterIdentity& a) {
   }
   if (s.empty()) s = "adapter not identified";
   const uint32_t vendor = wine ? a.wine_vendor : a.kmt_vendor, device = wine ? a.wine_device : a.kmt_device;
-  if ((a.kmt_known || wine) && vendor == 0x1002 && !rdna4_device_id(device)) s += "; an AMD board outside the RDNA 4 id list";
+  if ((a.kmt_known || wine) && vendor == 0x1002 && rdna3_device_id(device))
+    s += "; an RDNA 3 (RX 7000-series) board: WrongGPU's RDNA 3 kernels are not finished yet";
+  else if ((a.kmt_known || wine) && vendor == 0x1002 && !rdna4_device_id(device))
+    s += "; an AMD board outside the RDNA 4 id list";
   return s;
 }
 
