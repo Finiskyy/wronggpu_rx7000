@@ -24,9 +24,12 @@ A change intended to keep the output bit-identical must include the comparison d
 
 ## More hardware: RDNA 3
 
-The kernels currently target RDNA 4 (gfx1201 and gfx1200). Supporting RDNA 3 cards would require kernels without
-RDNA 4's FP8 matrix instructions, followed by output and performance testing. The first step is an investigation.
-RDNA 3 is not supported now.
+The kernels currently target RDNA 4 (gfx1201 and gfx1200). RDNA 3 (RX 7000 series) lacks RDNA 4's FP8 matrix
+instructions and uses other matrix register layouts. A first step is in: the HIP kernels of Model M and Model K build
+for gfx1100 / gfx1101 / gfx1102 through an "RDNA 3 bridge" (FP8 widened to FP16, wave-half exchanges), checked
+bit for bit against the RDNA 4 path in the host emulator. Still to do: measurements on an RX 7000 card, the D3D12
+kernels the games use, performance work, and Ray Reconstruction. RDNA 3 is not supported now. Status and plan:
+[docs/RDNA3.md](docs/RDNA3.md).
 
 ## Vulkan and Linux
 

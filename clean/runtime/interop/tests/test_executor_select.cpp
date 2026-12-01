@@ -103,10 +103,15 @@ int main() {
     expect("the unknown-id AMD board is named in the line",
            has(wgrt::describe_identity(adapter("AMD Radeon RX 9070 XT", 0x1002, 0x1002, 0x7592)), "outside the RDNA 4 id list") &&
                has(wgrt::describe_identity(adapter("x", 0x1002, 0x1002, 0x7592)), "PCI 1002:7592"));
+    expect("RDNA 3 ids are recognized but never accepted",
+           wgrt::rdna3_device_id(0x744C) && wgrt::rdna3_device_id(0x747E) && wgrt::rdna3_device_id(0x7480) &&
+               !wgrt::rdna3_device_id(0x7550) && !wgrt::rdna4_device_id(0x744C) &&
+               !wgrt::rdna4_identity(adapter("AMD Radeon RX 7800 XT", 0x1002, 0x1002, 0x747E)));
     expect("describe: unidentified", wgrt::describe_identity(wgrt::AdapterIdentity()) == "adapter not identified");
     expect("describe: description and ids",
            wgrt::describe_identity(adapter("AMD Radeon RX 7900 XTX", 0x1002, 0x1002, 0x744C)) ==
-               "adapter AMD Radeon RX 7900 XTX, PCI 1002:744C; an AMD board outside the RDNA 4 id list");
+               "adapter AMD Radeon RX 7900 XTX, PCI 1002:744C; an RDNA 3 (RX 7000-series) board: WrongGPU's RDNA 3 kernels are "
+               "not finished yet");
   }
 
   // ---- the lookup with injectable sources: the game device's LUID selects the adapter -----------------------------
@@ -298,10 +303,14 @@ int main() {
     expect("Wine: an RDNA 4 device id under another vendor's id (spoofed) is refused",
            !wgrt::rdna4_identity(id) && choice(id).executor == "fsr");
     f.dvendor = 0x1002;
-    f.ddevice = 0x744C;
+    f.ddevice = 0x73BF;  // RDNA 2 (RX 6800 / 6900)
     id = wgrt::lookup_adapter(luid, f.sources());
     expect("Wine: an AMD board outside the list is refused, and said so",
            !wgrt::rdna4_identity(id) && has(wgrt::describe_identity(id), "outside the RDNA 4 id list"));
+    f.ddevice = 0x744C;
+    id = wgrt::lookup_adapter(luid, f.sources());
+    expect("Wine: an RDNA 3 board is refused, and named as one",
+           !wgrt::rdna4_identity(id) && choice(id).executor == "fsr" && has(wgrt::describe_identity(id), "RDNA 3"));
     f.ddevice = 0x7550;
     f.dxgi_answers = false;
     id = wgrt::lookup_adapter(luid, f.sources());

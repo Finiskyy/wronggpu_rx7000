@@ -5,6 +5,16 @@
 // library headers are included (spec 90: the kernels must build with -nogpuinc).
 // Host build (-DWG_EMU, plain C++): maps to the lane emulator in emu/wg_emu.h, so the same kernel source can be run
 // and tested on a CPU against the NumPy reference.
+//
+// RDNA 3 (gfx1100 / gfx1101 / gfx1102, Radeon RX 7000 series; WG_GFX11 = 1, set by the target or by -DWG_GFX11=1 in a
+// host build): the kernels stay written for gfx12's WMMA register layouts. RDNA 3 has no FP8 matrix instruction, no
+// hardware FP8 conversions and other WMMA layouts (each lane holds all 16 K values, replicated in both wave halves; the
+// FP32 accumulator holds rows 2v + h instead of v + 8h). The "RDNA 3 bridge" below gives the kernels gfx12's wg_wmma_*
+// on top of gfx11's FP16 WMMA: FP8 operands are widened to FP16 (exact: every E4M3 value is an FP16 value), the two
+// halves of the wave swap their K values and accumulator rows (v_permlanex16), and the FP8 conversions are the
+// software ones (WG_SOFT_FP8). The layout part is checked in the host emulator (clean/tests/test_gfx11_bridge.py);
+// whether gfx11's FP16 WMMA sums the 16 exact products with the same bits as gfx12's FP8 WMMA can only be measured on
+// an RX 7000 card. See docs/RDNA3.md.
 #pragma once
 
 typedef unsigned char u8;
@@ -19,6 +29,17 @@ typedef _Float16 v8h __attribute__((ext_vector_type(8)));
 typedef int v2i __attribute__((ext_vector_type(2)));
 typedef _Float16 v2h __attribute__((ext_vector_type(2)));
 typedef u32 v4u __attribute__((ext_vector_type(4)));
+typedef _Float16 v16h __attribute__((ext_vector_type(16)));
+
+#if !defined(WG_GFX11) && (defined(__gfx1100__) || defined(__gfx1101__) || defined(__gfx1102__))
+#define WG_GFX11 1
+#endif
+#ifndef WG_GFX11
+#define WG_GFX11 0
+#endif
+#if WG_GFX11 && !defined(WG_SOFT_FP8)
+#define WG_SOFT_FP8 1  // RDNA 3 has no v_cvt_pk_fp8_f32 / v_cvt_f32_fp8
+#endif
 
 #define WG_WAVE 32    // gfx12 kernels run in wave32
 #define WG_BLOCK 128  // default workgroup size (4 waves); the Swin block kernels use 256
@@ -44,10 +65,20 @@ typedef u32 v4u __attribute__((ext_vector_type(4)));
 WG_FN u32 wg_lane_id() { return __builtin_amdgcn_workitem_id_x(); }
 WG_FN u32 wg_block_id() { return __builtin_amdgcn_workgroup_id_x(); }
 
+#if WG_GFX11
+// gfx11's own instructions (its layouts; the bridge below turns them into the gfx12 ones the kernels use).
+WG_FN v8f wg_wmma11_f16(v16h a, v16h b, v8f c) { return __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(a, b, c); }
+WG_FN v16h wg_wmma11_f16acc(v16h a, v16h b, v16h c) { return __builtin_amdgcn_wmma_f16_16x16x16_f16_w32(a, b, c, false); }
+// Value of the same variable in the same lane of the other wave half (lane ^ 16), on the vector ALU (no LDS traffic).
+WG_FN u32 wg_xhalf(u32 v) { return __builtin_amdgcn_permlanex16(v, v, 0x76543210u, 0xfedcba98u, false, false); }
+#else
 // D = A x B + C, 16x16x16, FP8 E4M3 inputs, FP32 accumulate (v_wmma_f32_16x16x16_fp8_fp8).
 WG_FN v8f wg_wmma_fp8(v2i a, v2i b, v8f c) { return __builtin_amdgcn_wmma_f32_16x16x16_fp8_fp8_w32_gfx12(a, b, c); }
 // D = A x B + C, 16x16x16, FP16 inputs, FP32 accumulate (v_wmma_f32_16x16x16_f16).
 WG_FN v8f wg_wmma_f16(v8h a, v8h b, v8f c) { return __builtin_amdgcn_wmma_f32_16x16x16_f16_w32_gfx12(a, b, c); }
+// D = f16(A x B + C), 16x16x16, FP16 inputs and accumulator (v_wmma_f16_16x16x16_f16).
+WG_FN v8h wg_wmma_f16acc(v8h a, v8h b, v8h c) { return __builtin_amdgcn_wmma_f16_16x16x16_f16_w32_gfx12(a, b, c); }
+#endif
 
 // Value of the same variable in lane (lane ^ 16), i.e. the other half of the wave.
 WG_FN float wg_xor16(float v) {
@@ -98,6 +129,115 @@ WG_FN float wg_fmin(float a, float b) { return __builtin_fminf(a, b); }
 #include "emu/wg_emu.h"
 
 #endif
+
+#if WG_GFX11
+// ---------------------------------------------------------------------------------------------------------------
+// RDNA 3 bridge: gfx12's wave32 WMMA fragment layouts on top of gfx11's FP16 WMMA (see the header of this file).
+//   gfx12 operand A / B: lane l holds row (column) l % 16 and the 8 K values of slot set h = l / 16.
+//   gfx11 operand A / B: lane l holds row (column) l % 16 and all 16 K values; both wave halves must hold the same.
+//   gfx12 accumulator: element v of lane l holds row v + 8h of column l % 16; gfx11: row 2v + h.
+// K slot (h, j) goes to gfx11 element 8h + j in both A and B, so every product meets its partner.
+
+WG_FN u32 wg_half() { return (wg_lane_id() >> 4) & 1u; }
+
+// FP8 E4M3 byte -> FP16, exact: the E4M3 bits shifted into an FP16 (exponent bias 15 instead of 7) and scaled by 2^8
+// (also right for E4M3 subnormals, which become FP16 subnormals first); 0x7f / 0xff (NaN) -> FP16 quiet NaN.
+WG_FN _Float16 wg_e4m3_to_f16(u32 c) {
+  const u32 em = c & 0x7fu, s = (c & 0x80u) << 8;
+  const _Float16 v = __builtin_bit_cast(_Float16, (unsigned short)(s | (em << 7))) * (_Float16)256.0f;
+  return em == 0x7fu ? __builtin_bit_cast(_Float16, (unsigned short)(s | 0x7e00u)) : v;
+}
+
+// The 16 K values of the lane's row / column: its own 8 and those of the same lane in the other half.
+WG_FN v16h wg_g11_operand(v8h own) {
+  const u32 h = wg_half();
+  const v4u o = __builtin_bit_cast(v4u, own);
+  v4u x;
+#pragma unroll
+  for (int i = 0; i < 4; ++i) x[i] = wg_xhalf(o[i]);
+  const v8h oth = __builtin_bit_cast(v8h, x);
+  v16h r;
+#pragma unroll
+  for (int j = 0; j < 8; ++j) {
+    r[j] = h ? oth[j] : own[j];
+    r[8 + j] = h ? own[j] : oth[j];
+  }
+  return r;
+}
+
+WG_FN v16h wg_g11_operand_fp8(v2i own) {
+  const u32 h = wg_half();
+  const u32 o0 = (u32)own[0], o1 = (u32)own[1];
+  const u32 x0 = wg_xhalf(o0), x1 = wg_xhalf(o1);
+  const u32 lo0 = h ? x0 : o0, lo1 = h ? x1 : o1, hi0 = h ? o0 : x0, hi1 = h ? o1 : x1;
+  v16h r;
+#pragma unroll
+  for (int j = 0; j < 4; ++j) {
+    r[j] = wg_e4m3_to_f16(lo0 >> (8 * j));
+    r[4 + j] = wg_e4m3_to_f16(lo1 >> (8 * j));
+    r[8 + j] = wg_e4m3_to_f16(hi0 >> (8 * j));
+    r[12 + j] = wg_e4m3_to_f16(hi1 >> (8 * j));
+  }
+  return r;
+}
+
+// 32-bit lane exchange for FP32 and (widened) FP16 accumulator values.
+WG_FN float wg_xhalf_v(float v) { return __builtin_bit_cast(float, wg_xhalf(__builtin_bit_cast(u32, v))); }
+WG_FN _Float16 wg_xhalf_v(_Float16 v) {
+  return __builtin_bit_cast(_Float16, (unsigned short)wg_xhalf((u32)__builtin_bit_cast(unsigned short, v)));
+}
+
+// Accumulator gfx12 -> gfx11 (row v + 8h -> row 2v + h): each half keeps 4 rows and takes 4 from the other half.
+template <class V>
+WG_FN V wg_g11_acc_in(V c) {
+  const u32 h = wg_half();
+  V o;
+#pragma unroll
+  for (int i = 0; i < 4; ++i) {
+    const auto r = wg_xhalf_v(h ? c[2 * i] : c[2 * i + 1]);
+    o[i] = h ? r : c[2 * i];
+    o[4 + i] = h ? c[2 * i + 1] : r;
+  }
+  return o;
+}
+
+// Accumulator gfx11 -> gfx12 (row 2v + h -> row v + 8h).
+template <class V>
+WG_FN V wg_g11_acc_out(V d) {
+  const u32 h = wg_half();
+  V o;
+#pragma unroll
+  for (int k = 0; k < 4; ++k) {
+    const auto r = wg_xhalf_v(h ? d[k] : d[k + 4]);
+    o[2 * k] = h ? r : d[k];
+    o[2 * k + 1] = h ? d[4 + k] : r;
+  }
+  return o;
+}
+
+// gfx12's matrix functions, bridged.
+WG_FN v8f wg_wmma_f16(v8h a, v8h b, v8f c) {
+  return wg_g11_acc_out(wg_wmma11_f16(wg_g11_operand(a), wg_g11_operand(b), wg_g11_acc_in(c)));
+}
+WG_FN v8f wg_wmma_fp8(v2i a, v2i b, v8f c) {
+  return wg_g11_acc_out(wg_wmma11_f16(wg_g11_operand_fp8(a), wg_g11_operand_fp8(b), wg_g11_acc_in(c)));
+}
+// FP16 accumulator: gfx11 reads and writes it in the low half of each of 8 dwords (OPSEL 0).
+WG_FN v8h wg_wmma_f16acc(v8h a, v8h b, v8h c) {
+  const v8h ci = wg_g11_acc_in(c);
+  v16h c16;
+#pragma unroll
+  for (int v = 0; v < 8; ++v) {
+    c16[2 * v] = ci[v];
+    c16[2 * v + 1] = (_Float16)0.0f;
+  }
+  const v16h d16 = wg_wmma11_f16acc(wg_g11_operand(a), wg_g11_operand(b), c16);
+  v8h d;
+#pragma unroll
+  for (int v = 0; v < 8; ++v) d[v] = d16[2 * v];
+  return wg_g11_acc_out(d);
+}
+#endif  // WG_GFX11
 
 // ---------------------------------------------------------------------------------------------------------------
 // FP8 E4M3FN conversion in software (round to nearest even, saturating at +-448, NaN -> NaN).
@@ -255,7 +395,11 @@ WG_FN v8f wg_load8f(const float* p) {
 #if defined(__AMDGCN__)
 WG_FN u64 wg_realtime() {
   u64 t;
+#if WG_GFX11
+  __asm__ volatile("s_sendmsg_rtn_b64 %0, sendmsg(MSG_RTN_GET_REALTIME)\n\ts_waitcnt lgkmcnt(0)" : "=s"(t) : : "memory");
+#else
   __asm__ volatile("s_sendmsg_rtn_b64 %0, sendmsg(MSG_RTN_GET_REALTIME)\n\ts_wait_kmcnt 0x0" : "=s"(t) : : "memory");
+#endif
   return t;
 }
 WG_FN u32 wg_cycles() {  // shader cycle counter, low 32 bits (a scalar read, no message traffic)
@@ -269,7 +413,11 @@ WG_FN u32 wg_hwid() {
   __asm__ volatile("s_getreg_b32 %0, hwreg(HW_REG_HW_ID1)" : "=s"(r));
   return r;
 }
+#if WG_GFX11
+WG_FN void wg_drain() { __asm__ volatile("s_waitcnt vmcnt(0) lgkmcnt(0)\n\ts_waitcnt_vscnt null, 0x0" : : : "memory"); }
+#else
 WG_FN void wg_drain() { __asm__ volatile("s_wait_loadcnt 0x0\n\ts_wait_dscnt 0x0\n\ts_wait_storecnt 0x0" : : : "memory"); }
+#endif
 WG_FN void wg_sync_i(int v) {
   const int s = __builtin_amdgcn_readfirstlane(v);
   __asm__ volatile("" : : "s"(s) : "memory");
@@ -288,7 +436,8 @@ WG_FN void wg_sync(int v) { wg_sync_i(v); }
 WG_FN void wg_sync(v8f v) { wg_sync(v[0]); }
 
 // ---- FP8 dot product on the vector ALU (WG_NORM_DOT4): c + sum of 4 products of FP8 bytes, accumulated in FP32 ----
-#if defined(__AMDGCN__)
+// (RDNA 3 has no v_dot4_f32_fp8_fp8: the software form below.)
+#if defined(__AMDGCN__) && !WG_GFX11
 WG_FN float wg_dot4_fp8(int a, int b, float c) {
   float r;
   __asm__("v_dot4_f32_fp8_fp8 %0, %1, %2, %3" : "=v"(r) : "v"(a), "v"(b), "v"(c));

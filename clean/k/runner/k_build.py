@@ -54,8 +54,9 @@ def build_device(clang, rocm, out_dir, device_libs=True, report=False, run=None,
                            device_libs=device_libs, report=report, defines=defines, extra=extra))
 
 
-def emu_command(cxx, out):
-    return [cxx, "-std=c++17", "-O2", "-g", "-Wno-psabi", "-shared", "-fPIC", "-DWG_EMU", "-I", M_KERNEL_DIR,
+def emu_command(cxx, out, defines=None):
+    return [cxx, "-std=c++17", "-O2", "-g", "-Wno-psabi", "-shared", "-fPIC", "-DWG_EMU",
+            *[f"-D{k}={v}" for k, v in (defines or {}).items()], "-I", M_KERNEL_DIR,
             os.path.join(M_KERNEL_DIR, "emu", "wg_emu.cpp"), "-x", "c++", *source_paths(), "-o", out]
 
 

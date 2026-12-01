@@ -38,6 +38,9 @@ struct WaveBuf {
   unsigned char b[WG_WAVE][16];
   float c[WG_WAVE][8];
   float x[WG_WAVE];
+  u32 xu[WG_WAVE];
+  unsigned char a11[WG_WAVE][32];
+  unsigned char b11[WG_WAVE][32];
 };
 
 struct State {
@@ -117,6 +120,34 @@ v8f wmma(const void* a, const void* b, size_t bytes, v8f c) {
   return d;
 }
 
+// gfx11 v_wmma_f32_16x16x16_f16 / v_wmma_f16_16x16x16_f16 (OPSEL 0), wave32: lane l holds row (A) or column (B)
+// l % 16 with K = element index 0..15, the same in both wave halves (checked: a bridge that gets it wrong stops here);
+// element v of the accumulator holds row 2v + l / 16 of column l % 16 (in the low half of dword v for FP16).
+template <bool kF16Acc>
+void wmma11(const v16h& a, const v16h& b, const float* c, float* d) {
+  u32 lane = g.cur->id % WG_WAVE;
+  WaveBuf& w = g.waves[g.cur->id / WG_WAVE];
+  std::memcpy(w.a11[lane], &a, 32);
+  std::memcpy(w.b11[lane], &b, 32);
+  yield();
+  for (int l = 0; l < 16; ++l) {
+    if (std::memcmp(w.a11[l], w.a11[l + 16], 32) || std::memcmp(w.b11[l], w.b11[l + 16], 32)) {
+      std::fprintf(stderr, "wg_emu: gfx11 WMMA operands differ between lane %d and lane %d\n", l, l + 16);
+      std::abort();
+    }
+  }
+  int n = lane % 16, h = lane / 16;
+  for (int v = 0; v < 8; ++v) {
+    int m = 2 * v + h;
+    double s = 0.0;
+    for (int k = 0; k < 16; ++k) s += f16_value(&w.a11[m][2 * k]) * f16_value(&w.b11[n][2 * k]);
+    d[v] = (float)((double)c[v] + s);
+    if (kF16Acc) d[v] = (float)(_Float16)d[v];
+  }
+  if (lane == 0) ++g.wmma_count;
+  yield();
+}
+
 void trampoline() {
   g.thunk(g.args);
   g.cur->done = true;
@@ -156,6 +187,34 @@ u32 block_id() { return g.block; }
 
 v8f wmma_fp8(v2i a, v2i b, v8f c) { return wmma<true>(&a, &b, 8, c); }
 v8f wmma_f16(v8h a, v8h b, v8f c) { return wmma<false>(&a, &b, 16, c); }
+
+v8f wmma11_f16(v16h a, v16h b, v8f c) {
+  float cc[8], dd[8];
+  for (int v = 0; v < 8; ++v) cc[v] = c[v];
+  wmma11<false>(a, b, cc, dd);
+  v8f d;
+  for (int v = 0; v < 8; ++v) d[v] = dd[v];
+  return d;
+}
+
+v16h wmma11_f16acc(v16h a, v16h b, v16h c) {
+  float cc[8], dd[8];
+  for (int v = 0; v < 8; ++v) cc[v] = (float)c[2 * v];
+  wmma11<true>(a, b, cc, dd);
+  v16h d = c;  // the high halves are kept
+  for (int v = 0; v < 8; ++v) d[2 * v] = (_Float16)dd[v];
+  return d;
+}
+
+u32 xor16_u32(u32 v) {
+  u32 lane = g.cur->id % WG_WAVE;
+  WaveBuf& w = g.waves[g.cur->id / WG_WAVE];
+  w.xu[lane] = v;
+  yield();
+  u32 r = w.xu[lane ^ 16u];
+  yield();
+  return r;
+}
 
 float xor16(float v) {
   u32 lane = g.cur->id % WG_WAVE;

@@ -111,7 +111,7 @@ WG_FN h16 wgk_mul(h16 a, h16 b) {
 // same constant: the same bits, one VALU instruction fewer per pair and clamp (the MLP activation, the softmax clamp,
 // the embedding ReLU). WGK_ASM_CLAMP=0: the builtins.
 #ifndef WGK_ASM_CLAMP
-#define WGK_ASM_CLAMP 1
+#define WGK_ASM_CLAMP (!WG_GFX11)  // v_pk_max_num_f16 / v_pk_min_num_f16 are gfx12 instructions
 #endif
 #if defined(__AMDGCN__) && WGK_ASM_CLAMP
 #define WGK_HAVE_ASM_CLAMP 1
@@ -289,8 +289,8 @@ WG_FN v8f wgk_widen8(v8h a) {
 // reference itself keeps its running sums in FP16, spec 41). The host emulator sums the product in FP32 (the
 // emulator's WMMA) and rounds once per call.
 WG_FN v8h wgk_wmma16(v8h a, v8h b, v8h c) {
-#if defined(__AMDGCN__)
-  return __builtin_amdgcn_wmma_f16_16x16x16_f16_w32_gfx12(a, b, c);
+#if defined(__AMDGCN__) || WG_GFX11
+  return wg_wmma_f16acc(a, b, c);  // gfx12's instruction, or the RDNA 3 bridge (wg_platform.h)
 #else
   return wgk_round8(wg_wmma_f16(a, b, wgk_widen8(c)));
 #endif
